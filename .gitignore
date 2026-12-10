@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+*.log
+
+data/
+
+artifacts/
+test_artifacts/
+submission.csv
+test_submission.csv
+
+results/
+test_results/

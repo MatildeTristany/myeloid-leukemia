@@ -1,8 +1,6 @@
-category_encoders
-differential_evolution
 joblib
+matplotlib
 numpy
 pandas
 scikit-learn
 scikit-survival
-scipy

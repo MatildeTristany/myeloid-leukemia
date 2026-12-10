@@ -90,8 +90,8 @@ def ipcw_cindex(
     """Compute IPCW C-index at truncation horizon tau_years."""
     return float(
         concordance_index_ipcw(
-            y_train=y_train,
-            y_test=y_test,
+            survival_train=y_train,
+            survival_test=y_test,
             estimate=np.asarray(risk_scores, dtype=float),
             tau=float(tau_years),
         )[0]

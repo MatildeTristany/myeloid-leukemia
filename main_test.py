@@ -32,31 +32,15 @@ def test_main_pipeline():
     print("=" * 80)
     print()
 
-    # Configure for fast testing
-    preprocess = PreprocessConfig(
-        scaling_method="standard",
-        outlier_method=None,  # Skip outlier detection
-        power_transform_method=None,  # Skip power transform
-        kbest_k=20,  # Limit features
-        random_state=42,
-    )
-
+    # Keep the original model families and reduce the search budget.
+    preprocess = PreprocessConfig(kbest_k=20)
     model_ranges = ModelRanges(
-        # Cox parameters - minimal
-        cox_l1_ratio_choices=[0.5],
-        cox_alpha_min_ratio_choices=[0.01],
-        # RSF parameters - minimal
-        rsf_n_estimators_choices=[50],  # Reduced from 100+
-        rsf_max_depth_choices=[3],
-        rsf_min_samples_split_choices=[10],
-        # GBSA parameters - minimal
-        gb_n_estimators_choices=[50],  # Reduced
-        gb_learning_rate_choices=[0.1],
-        gb_max_depth_choices=[3],
-        # Tuning parameters
-        n_tuning_iterations=3,  # Minimal
-        tau_years=5.0,
-        random_state=42,
+        cv_splits=3,
+        tuning_iters=3,
+        n_jobs=1,
+        rsf_n_estimators=50,
+        gb_n_estimators_min=50,
+        gb_n_estimators_max=100,
     )
 
     cfg = PipelineConfig(
