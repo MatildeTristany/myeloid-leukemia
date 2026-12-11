@@ -41,16 +41,59 @@ The pipeline writes the weighted submission to `submission.csv`, per-method pred
 
 ## Project figure on a 70/30 mock test split
 
-![Four survival prediction methods compared by seven-year IPCW concordance on a shared mock test set](docs/performance_comparison.png)
+![Mock test scores for Cox elastic net, random survival forest, gradient boosting, and their weighted ensemble](docs/mock_test_performance.png)
 
-`docs/create_performance_plot.py` runs a separate, reduced-budget experiment to give a rough comparison of the three models and their weighted ensemble. It uses only the challenge's provided **labeled training data**. The 30% mock test set supplies the four scores in the chart. The official `X_test` files are used only by the submission workflow.
+The chart shows the four seven-year IPCW C-index scores for the training configuration selected by the development experiment below. Omitting supervised feature selection gave the weighted ensemble a score of **0.7163** on the mock test.
 
-- Split eligible patients by ID using seed 42, with survival event status as the stratification variable. The development set contains 70% of the patients and the mock test set contains the remaining 30%.
-- Fit preprocessing on the development set and use five-fold cross-validation within that set to tune model settings and estimate ensemble weights. The illustration uses three tuning candidates. As in the challenge code, the folds reuse the preprocessing fitted on the development set.
-- Fit the selected models on the development data and score each method on the same held-out patients using the inverse probability of censoring weighted (IPCW) concordance index at seven years. The censoring distribution is estimated from the development set. Higher concordance indicates better survival-risk ordering.
+The chart uses only the challenge's provided labeled data. Preprocessing and the models are fitted on the **70% development set** of 2,221 patients. Two folds within development estimate the ensemble weights. The **30% mock test set** of 952 patients supplies the four scores. The official clinical and molecular `X_test` files are used by the submission workflow.
 
-Regenerate the chart with `target_train.csv` and the two `X_train/` files. The script saves the PNG and prints the four local mock test scores.
+Regenerate the figure using `target_train.csv` and the two `X_train/` files. The script reads the selected configuration from `docs/training_comparison.json`.
 
 ```bash
 python docs/create_performance_plot.py --data_dir /path/to/data
 ```
+
+## Training-data experiments
+
+`docs/compare_training.py` compares six preprocessing configurations using the
+same Cox elastic net, random survival forest, gradient boosting, and ensemble
+weighting rule. The experiment keeps model settings fixed so the comparison
+focuses on preprocessing. All variants use the same training-fold feature
+scaling and clipping for numerical stability.
+
+- The baseline selects 20 features using observed follow-up time. The alternatives use a univariate Cox score with both event
+  status and follow-up time or omit supervised feature selection.
+- The missingness option adds indicators for a molecular record, missing variant
+  allele fraction (VAF), and blank cytogenetics. A missing molecular record
+  indicates absence of a row in the supplied files.
+- The pooling option gives genes seen in fewer than five patients in the current
+  training fold effect-level counts in place of individual gene columns. The
+  experiment tests each change separately and also tests the combined option.
+
+The project figure uses the same 70/30 patient split. The 70% development set is evaluated with
+three stratified folds repeated twice. Preprocessing is fitted within each
+training fold, and each outer training fold uses two internal folds to estimate
+ensemble weights. A variant advances if it improves the mean over baseline and
+beats it in a majority of the six development folds. The selected configuration
+and the baseline are then evaluated on the 30% mock test set.
+
+```bash
+python docs/compare_training.py --data_dir /path/to/data --jobs 4
+```
+
+The run writes aggregate scores and model settings to
+[`docs/training_comparison.json`](docs/training_comparison.json). The figure uses the experiment's selected configuration and model settings. The
+challenge submission workflow is available through `main.py`.
+
+### Results
+
+| Training configuration | Mean development ensemble C-index | Mock test ensemble C-index |
+| --- | ---: | ---: |
+| Observed-time selection | 0.6905 | 0.6944 |
+| Cox feature selection | 0.6936 | — |
+| No supervised selection | 0.7100 | 0.7163 |
+| Missingness indicators | 0.6916 | — |
+| Rare-gene pooling | 0.6881 | — |
+| Combined Cox, missingness and pooling | 0.6978 | — |
+
+Omitting supervised feature selection improved the ensemble on all six development folds. On the 952-patient mock test, its ensemble scored 0.7163 and Cox alone scored 0.6946. The baseline ensemble scored 0.6944 and baseline Cox scored 0.6928. The original submission entry point already defaults to no supervised feature selection.

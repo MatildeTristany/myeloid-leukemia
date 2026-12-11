@@ -16,6 +16,7 @@ Target: per patient, (OS_YEARS, OS_STATUS)
 from __future__ import annotations
 
 import csv
+from functools import partial
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -366,6 +367,9 @@ def aggregate_molecular(
     clip_vaf_min: float,
     clip_vaf_max: float,
     effect_categories: Optional[Sequence[str]] = None,
+    *,
+    add_missing_indicators: bool = False,
+    pool_rare_genes: bool = False,
 ) -> Tuple[pd.DataFrame, List[str]]:
     """Aggregate per-mutation rows into fixed patient-level molecular features."""
     df = molecular.copy()
@@ -425,7 +429,19 @@ def aggregate_molecular(
     count_wide.columns = [f"gene_count__{g}" for g in count_wide.columns]
     maxvaf_wide.columns = [f"gene_max_vaf__{g}" for g in maxvaf_wide.columns]
 
-    mol_table = pd.concat([global_stats, eff_counts, count_wide, maxvaf_wide], axis=1).fillna(0.0)
+    tables = [global_stats, eff_counts, count_wide, maxvaf_wide]
+    if add_missing_indicators:
+        global_stats["has_molecular_record"] = 1
+        global_stats["has_missing_vaf"] = df["VAF"].isna().groupby(df["ID"]).any()
+    if pool_rare_genes:
+        rare_rows = df.loc[~df["GENE"].isin(top_genes)]
+        rare_counts = (
+            rare_rows.groupby(["ID", "EFFECT"]).size().unstack(fill_value=0)
+            .reindex(columns=effect_categories_out, fill_value=0)
+        )
+        tables.append(rare_counts.add_prefix("rare_gene_effect_count__"))
+
+    mol_table = pd.concat(tables, axis=1).fillna(0.0)
     mol_table.index.name = "ID"
     return mol_table, effect_categories_out
 
@@ -468,6 +484,12 @@ class PreprocessConfig:
     pca_components: Optional[int] = None
     pca_random_state: int = 42
 
+    # Optional training experiments. Defaults preserve the challenge workflow.
+    kbest_method: str = "mutual_info"  # "mutual_info" or "cox"
+    selection_random_state: Optional[int] = None
+    add_missing_indicators: bool = False
+    min_gene_patients: Optional[int] = None
+
 
 class Preprocessor:
     """End-to-end feature builder for (clinical + molecular) -> X matrix."""
@@ -482,6 +504,7 @@ class Preprocessor:
 
         self._var_selector: Optional[VarianceThreshold] = None
         self._kbest: Optional[SelectKBest] = None
+        self._survival_feature_indices: Optional[np.ndarray] = None
         self._pca: Optional[PCA] = None
 
         self._power_transform_method_used: str = cfg.power_transform_method
@@ -495,17 +518,23 @@ class Preprocessor:
         clinical: ClinicalDf,
         molecular: MolecularDf,
         y_proxy: Optional[np.ndarray] = None,
+        *,
+        y_survival: Optional[np.ndarray] = None,
     ) -> "Preprocessor":
         """Fit transformers on training data only.
 
         Args:
             clinical: Clinical training DataFrame.
             molecular: Molecular training DataFrame.
-            y_proxy: Optional numeric target proxy used only if cfg.kbest_k is set.
-                Recommended: OS_YEARS (float).
+            y_proxy: Observed times for the original mutual-information selector.
+            y_survival: Structured event and time outcomes for Cox feature selection.
         """
         clin = self._prepare_clinical(clinical)
         self._top_genes = pick_top_genes(molecular, self._cfg.top_k_genes)
+        if self._cfg.min_gene_patients is not None:
+            patient_counts = molecular.groupby("GENE")["ID"].nunique()
+            common_genes = patient_counts.index[patient_counts >= self._cfg.min_gene_patients]
+            self._top_genes = [gene for gene in self._top_genes if gene in common_genes]
         _, self._effect_categories = aggregate_molecular(
             molecular=molecular,
             top_genes=self._top_genes,
@@ -573,17 +602,24 @@ class Preprocessor:
         self._var_selector.fit(x_raw)
         x_var = self._var_selector.transform(x_raw)
 
+        self._kbest = None
+        self._survival_feature_indices = None
         if self._cfg.kbest_k is not None:
-            if y_proxy is None:
-                raise ValueError("kbest_k is set but y_proxy was not provided to Preprocessor.fit().")
-            y_proxy = np.asarray(y_proxy, dtype=float)
-            if y_proxy.shape[0] != x_var.shape[0]:
-                raise ValueError("y_proxy length does not match number of samples.")
-            k = int(min(self._cfg.kbest_k, x_var.shape[1]))
-            self._kbest = SelectKBest(score_func=mutual_info_regression, k=k)
-            self._kbest.fit(x_var, y_proxy)
+            k = min(self._cfg.kbest_k, x_var.shape[1])
+            if self._cfg.kbest_method == "cox":
+                self._fit_survival_selector(x_var, y_survival, k)
+            elif self._cfg.kbest_method == "mutual_info":
+                if y_proxy is None or len(y_proxy) != len(x_var):
+                    raise ValueError("Feature selection requires one observed time per training patient.")
+                score_func = partial(
+                    mutual_info_regression, random_state=self._cfg.selection_random_state
+                )
+                self._kbest = SelectKBest(score_func=score_func, k=k)
+                self._kbest.fit(x_var, np.asarray(y_proxy, dtype=float))
+            else:
+                raise ValueError(f"Unknown kbest_method: {self._cfg.kbest_method}")
 
-        x_sel = x_var if self._kbest is None else self._kbest.transform(x_var)
+        x_sel = self._select_features(x_var)
         if self._cfg.pca_components is not None:
             self._pca = PCA(n_components=self._cfg.pca_components, random_state=self._cfg.pca_random_state)
             self._pca.fit(x_sel)
@@ -599,13 +635,53 @@ class Preprocessor:
         x_raw = self._transform_raw(clin, molecular)
         x_var = self._var_selector.transform(x_raw)
 
-        x_sel = x_var if self._kbest is None else self._kbest.transform(x_var)
+        x_sel = self._select_features(x_var)
         x_sel = x_sel.astype(np.float32, copy=False)
 
         if self._pca is not None:
             x_sel = self._pca.transform(x_sel).astype(np.float32, copy=False)
 
         return x_sel
+
+    def _fit_survival_selector(
+        self, features: np.ndarray, outcomes: Optional[np.ndarray], k: int
+    ) -> None:
+        """Rank features by the absolute univariate Cox score statistic."""
+        if outcomes is None or len(outcomes) != len(features):
+            raise ValueError("Cox feature selection requires an event and time for each patient.")
+
+        # Descending follow-up times let cumulative sums represent Cox risk sets.
+        # Each tied time shares one risk set under Breslow's treatment of ties.
+        order = np.argsort(-outcomes["time"], kind="stable")
+        times = outcomes["time"][order]
+        events = outcomes["event"][order]
+        ordered = features[order].astype(np.float64)
+        starts = np.r_[0, np.flatnonzero(np.diff(times)) + 1]
+        ends = np.r_[starts[1:], len(times)]
+        event_counts = np.add.reduceat(events.astype(float), starts)
+        has_event = event_counts > 0
+        at_risk = ends[has_event, None]
+        event_counts = event_counts[has_event, None]
+        risk_mean = np.cumsum(ordered, axis=0)[ends[has_event] - 1] / at_risk
+        risk_square_mean = np.cumsum(ordered ** 2, axis=0)[ends[has_event] - 1] / at_risk
+        observed = ordered[events].sum(axis=0)
+        expected = (event_counts * risk_mean).sum(axis=0)
+        variance = (event_counts * (risk_square_mean - risk_mean ** 2)).sum(axis=0)
+        scores = np.divide(
+            np.abs(observed - expected),
+            np.sqrt(np.maximum(variance, 0)),
+            out=np.zeros(features.shape[1]),
+            where=variance > 0,
+        )
+        self._survival_feature_indices = np.sort(np.argsort(-scores, kind="stable")[:k])
+
+    def _select_features(self, features: np.ndarray) -> np.ndarray:
+        indices = getattr(self, "_survival_feature_indices", None)
+        if indices is not None:
+            return features[:, indices]
+        if self._kbest is not None:
+            return self._kbest.transform(features)
+        return features
 
     def get_state(self) -> Dict[str, Any]:
         """Return serializable metadata about the fitted pipeline."""
@@ -615,7 +691,7 @@ class Preprocessor:
             "cfg": self._cfg.__dict__,
             "power_transform_method_used": self._power_transform_method_used,
             "has_binning": bool(self._cfg.binning_cols),
-            "has_kbest": self._kbest is not None,
+            "has_kbest": self._kbest is not None or getattr(self, "_survival_feature_indices", None) is not None,
             "has_pca": self._pca is not None,
         }
 
@@ -671,6 +747,8 @@ class Preprocessor:
             clip_vaf_min=self._cfg.clip_vaf_min,
             clip_vaf_max=self._cfg.clip_vaf_max,
             effect_categories=self._effect_categories,
+            add_missing_indicators=self._cfg.add_missing_indicators,
+            pool_rare_genes=self._cfg.min_gene_patients is not None,
         )
         mol_table = mol_table.reindex(clin["ID"].astype(str).values).fillna(0.0)
 
@@ -678,4 +756,8 @@ class Preprocessor:
         cyto_x = self._cyto_vectorizer.transform(clin["CYTOGENETICS"].fillna("").astype(str)).toarray().astype(np.float32)
         mol_x = mol_table.to_numpy(dtype=np.float32)
 
-        return np.concatenate([clin_x, mol_x, cyto_x], axis=1)
+        features = [clin_x, mol_x, cyto_x]
+        if self._cfg.add_missing_indicators:
+            missing_cyto = clin["CYTOGENETICS"].str.strip().eq("").to_numpy(dtype=np.float32)
+            features.append(missing_cyto[:, None])
+        return np.concatenate(features, axis=1)
