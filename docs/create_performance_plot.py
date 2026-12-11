@@ -22,20 +22,14 @@ MODEL_LABELS = {
 }
 
 
-def save_plot(scores, configuration, train_count, test_count, output):
+def save_plot(scores, output):
     """Write a labeled bar plot with a common 0–1 scale."""
     fig, ax = plt.subplots(figsize=(9, 4.6), constrained_layout=True)
     colors = ["#466D88"] * 3 + ["#23796D"]
     bars = ax.barh(list(scores), list(scores.values()), color=colors, height=0.56)
     ax.invert_yaxis()
     ax.set(xlim=(0, 1), xlabel=f"IPCW concordance index at {RANGES.tau_years:g} years")
-    ax.set_title(
-        f"Myeloid leukemia survival prediction\n"
-        f"Mock test set · {test_count:,} held-out patients · {train_count:,} training patients\n"
-        f"{configuration}",
-        loc="left",
-        pad=14,
-    )
+    ax.set_title("Mock test performance", loc="left", pad=14)
     ax.set_axisbelow(True)
     ax.grid(axis="x", color="#dce2e8")
     ax.tick_params(axis="both", length=0, pad=7)
@@ -79,7 +73,7 @@ def main():
         VARIANTS[configuration], clinical, molecular, outcomes, development, mock_test
     )
     scores = {label: result[model] for model, label in MODEL_LABELS.items()}
-    save_plot(scores, configuration, len(development), len(mock_test), args.output)
+    save_plot(scores, args.output)
     for method, score in scores.items():
         print(f"{method}: {score:.4f}")
     print(f"Saved the mock test comparison to {args.output}")
