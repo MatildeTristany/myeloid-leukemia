@@ -168,13 +168,25 @@ def load_mock_split(data_dir):
     return clinical, molecular, outcomes, development, mock_test
 
 
+def evaluate_mock_test(clinical, molecular, outcomes, development, mock_test, jobs):
+    """Score every configuration on the same held-out patients."""
+    scores = Parallel(n_jobs=jobs, prefer="processes")(
+        delayed(evaluate_variant)(config, clinical, molecular, outcomes, development, mock_test)
+        for config in VARIANTS.values()
+    )
+    results = dict(zip(VARIANTS, scores))
+    for name, result in results.items():
+        print(f"{name}: mock test ensemble {result['weighted_ensemble']:.4f}", flush=True)
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data_dir", type=Path, default=PROJECT_DIR / "data")
     parser.add_argument(
         "--output", type=Path, default=PROJECT_DIR / "docs" / "training_comparison.json"
     )
-    parser.add_argument("--jobs", type=int, default=1, help="Parallel development folds")
+    parser.add_argument("--jobs", type=int, default=1, help="Parallel evaluation jobs")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be at least 1")
@@ -203,13 +215,10 @@ def main():
         print(f"{name}: mean development ensemble {scores['mean_weighted_ensemble']:.4f}", flush=True)
     print(f"Selected using development folds: {chosen}", flush=True)
 
-    # Compare the baseline and selected configuration on the same mock test.
-    mock_results = {}
-    for name in dict.fromkeys((BASELINE, chosen)):
-        mock_results[name] = evaluate_variant(
-            VARIANTS[name], clinical, molecular, outcomes, development, mock_test
-        )
-        print(f"{name}: mock test ensemble {mock_results[name]['weighted_ensemble']:.4f}", flush=True)
+    # Score the mock test only after recording the development-based selection.
+    mock_results = evaluate_mock_test(
+        clinical, molecular, outcomes, development, mock_test, args.jobs
+    )
 
     report = {
         "seed": SEED,

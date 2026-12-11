@@ -70,12 +70,13 @@ scaling and clipping for numerical stability.
   training fold effect-level counts in place of individual gene columns. The
   experiment tests each change separately and also tests the combined option.
 
-The project figure uses the same 70/30 patient split. The 70% development set is evaluated with
-three stratified folds repeated twice. Preprocessing is fitted within each
-training fold, and each outer training fold uses two internal folds to estimate
-ensemble weights. A variant advances if it improves the mean over baseline and
-beats it in a majority of the six development folds. The selected configuration
-and the baseline are then evaluated on the 30% mock test set.
+The 70% development set is evaluated with three stratified folds repeated twice.
+Preprocessing is fitted within each training fold, and each outer training fold
+uses two internal folds to estimate ensemble weights. A variant advances if it
+improves the mean over baseline and beats it in a majority of the six
+development folds. The development results select the configuration for the
+project figure. All six configurations are then scored on the same 30% mock
+test set for comparison.
 
 ```bash
 python docs/compare_training.py --data_dir /path/to/data --jobs 4
@@ -90,10 +91,10 @@ challenge submission workflow is available through `main.py`.
 | Training configuration | Mean development ensemble C-index | Mock test ensemble C-index |
 | --- | ---: | ---: |
 | Observed-time selection | 0.6905 | 0.6944 |
-| Cox feature selection | 0.6936 | — |
+| Cox feature selection | 0.6936 | 0.7056 |
 | No supervised selection | 0.7100 | 0.7163 |
-| Missingness indicators | 0.6916 | — |
-| Rare-gene pooling | 0.6881 | — |
-| Combined Cox, missingness and pooling | 0.6978 | — |
+| Missingness indicators | 0.6916 | 0.6958 |
+| Rare-gene pooling | 0.6881 | 0.6958 |
+| Combined Cox, missingness and pooling | 0.6978 | 0.7050 |
 
 Omitting supervised feature selection improved the ensemble on all six development folds. On the 952-patient mock test, its ensemble scored 0.7163 and Cox alone scored 0.6946. The baseline ensemble scored 0.6944 and baseline Cox scored 0.6928. The original submission entry point already defaults to no supervised feature selection.
