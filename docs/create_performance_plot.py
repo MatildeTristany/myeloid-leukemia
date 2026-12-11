@@ -11,6 +11,8 @@ import matplotlib
 matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
+from matplotlib.ticker import StrMethodFormatter
+from matplotlib.transforms import blended_transform_factory
 
 from compare_training import PROJECT_DIR, RANGES, VARIANTS, evaluate_variant, load_mock_split
 
@@ -24,29 +26,56 @@ MODEL_LABELS = {
 
 def save_plot(scores, output):
     """Write a labeled bar plot with a common 0–1 scale."""
-    fig, ax = plt.subplots(figsize=(9, 4.6), constrained_layout=True)
-    colors = ["#466D88"] * 3 + ["#23796D"]
-    bars = ax.barh(list(scores), list(scores.values()), color=colors, height=0.56)
-    ax.invert_yaxis()
-    ax.set(xlim=(0, 1), xlabel=f"IPCW concordance index at {RANGES.tau_years:g} years")
-    ax.set_title("Mock test performance", loc="left", pad=14)
+    background = "#F8FAFC"
+    ink = "#152638"
+    muted = "#485B6D"
+    bar_color = "#55738E"
+    ensemble_color = "#087A70"
+    ensemble_label = MODEL_LABELS["weighted_ensemble"]
+    left_margin = 0.06
+    right_margin = 0.94
+
+    fig, ax = plt.subplots(figsize=(9.5, 4.35), facecolor=background)
+    fig.subplots_adjust(left=0.33, right=0.84, top=0.79, bottom=0.21)
+    fig.text(
+        left_margin, 0.93, "Mock test performance",
+        va="top", fontsize=24, fontweight="bold", color=ink, fontfamily="DejaVu Sans",
+    )
+    ax.set_facecolor(background)
+    ax.set(xlim=(0, 1), ylim=(len(scores) - 0.5, -0.5))
+    ax.set_yticks([])
+    ax.set_xticks([0, 0.25, 0.5, 0.75, 1])
+    ax.xaxis.set_major_formatter(StrMethodFormatter("{x:.2f}"))
+    ax.set_xlabel(
+        f"IPCW concordance index at {RANGES.tau_years:g} years",
+        labelpad=11, fontsize=11, color=muted, fontfamily="DejaVu Sans",
+    )
     ax.set_axisbelow(True)
-    ax.grid(axis="x", color="#dce2e8")
-    ax.tick_params(axis="both", length=0, pad=7)
+    ax.grid(axis="x", color="#D9E2EA", linewidth=0.8)
+    ax.tick_params(axis="x", length=0, pad=8, labelsize=10, colors=muted)
     for spine in ax.spines.values():
         spine.set_visible(False)
-    for bar, score in zip(bars, scores.values()):
+
+    rows = range(len(scores))
+    colors = [ensemble_color if name == ensemble_label else bar_color for name in scores]
+    ax.barh(rows, list(scores.values()), color=colors, height=0.40)
+    text_position = blended_transform_factory(fig.transFigure, ax.transData)
+    for row, (name, score) in enumerate(scores.items()):
+        is_ensemble = name == ensemble_label
+        text_color = "#096259" if is_ensemble else ink
         ax.text(
-            score - 0.015,
-            bar.get_y() + bar.get_height() / 2,
-            f"{score:.4f}",
-            color="white",
-            ha="right",
-            va="center",
-            fontweight="bold",
+            left_margin, row, name, transform=text_position,
+            va="center", fontsize=12.5, color=text_color,
+            fontweight="bold" if is_ensemble else "medium", fontfamily="DejaVu Sans",
         )
+        ax.text(
+            right_margin, row, f"{score:.4f}", transform=text_position,
+            ha="right", va="center", fontsize=13, color=text_color,
+            fontweight="bold", fontfamily="DejaVu Sans",
+        )
+
     output.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output, dpi=180)
+    fig.savefig(output, dpi=180, facecolor=background)
     plt.close(fig)
 
 
